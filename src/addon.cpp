@@ -537,22 +537,44 @@ static NVSDK_NGX_Result GuardedGetCaps(NVSDK_NGX_Parameter** out)
     }
 }
 
+static NVSDK_NGX_Result GuardedCreate(ID3D11DeviceContext* ctx, NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle** out)
+{
+    __try {
+        return g_ngx.create(ctx, NVSDK_NGX_Feature_SuperSampling, p, out);
+    } __except (Guard(GetExceptionCode(), GetExceptionInformation())) {
+        return NVSDK_NGX_Result_Fail;
+    }
+}
+
+static NVSDK_NGX_Result GuardedEvaluate(ID3D11DeviceContext* ctx, NVSDK_NGX_Handle* feature, NVSDK_NGX_Parameter* p)
+{
+    __try {
+        return g_ngx.evaluate(ctx, feature, p, nullptr);
+    } __except (Guard(GetExceptionCode(), GetExceptionInformation())) {
+        return NVSDK_NGX_Result_Fail;
+    }
+}
+
+static bool g_ngxFaulted = false;  // after a fault the upscaler stays off for this session
+
 static void LogFault(const char* what)
 {
     if (!g_faultCode)
         return;
+    g_ngxFaulted = true;
     HMODULE m = nullptr;
     char name[MAX_PATH] = "?";
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            static_cast<LPCSTR>(g_faultAddress), &m))
         GetModuleFileNameA(m, name, MAX_PATH);
     const char* base = strrchr(name, '\\');
-    LOGW("upscaler: %s crashed (exception 0x%08lx at %s+0x%llx)", what, g_faultCode, base ? base + 1 : name,
+    LOGW("upscaler: %s crashed (exception 0x%08lx at %s+0x%llx), upscaler switched off", what, g_faultCode, base ? base + 1 : name,
          static_cast<unsigned long long>(static_cast<uint8_t*>(g_faultAddress) - reinterpret_cast<uint8_t*>(m)));
     g_faultCode = 0;
 }
 
 struct Upscaler {
+    device* owner = nullptr;  // the device everything below lives on
     bool initTried = false, available = false;
     NVSDK_NGX_Parameter* params = nullptr;
     NVSDK_NGX_Handle* feature = nullptr;
@@ -570,11 +592,14 @@ static Upscaler g_up;
 static bool InitUpscaler(device* dev)
 {
     static ULONGLONG lastTry = 0;
+    if (g_ngxFaulted)
+        return false;
     if (g_up.available)
         return true;
     if (g_up.initTried && GetTickCount64() - lastTry < 5000)
         return false;
     g_up.initTried = true;
+    g_up.owner = dev;
     lastTry = GetTickCount64();
     {
         IDXGIDevice* dxgi = nullptr;
@@ -588,7 +613,7 @@ static bool InitUpscaler(device* dev)
         LOGI("upscaler: device adapter vendor 0x%04x", ad.VendorId);
     }
     if (!LoadNgx()) {
-        LOGW("upscaler: OptiScaler not found - install it as winmm.dll next to the game exe");
+        LOGW("upscaler: OptiScaler not found - nvngx.dll is missing next to the game exe");
         return false;
     }
     wchar_t dir[MAX_PATH];
@@ -669,7 +694,8 @@ static bool EnsureFeature(command_list* cmd, uint32_t rw, uint32_t rh, uint32_t 
     p->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, flags);
     p->Set(NVSDK_NGX_Parameter_DLSS_Enable_Output_Subrects, 0);
     auto* ctx = reinterpret_cast<ID3D11DeviceContext*>(cmd->get_native());
-    NVSDK_NGX_Result r = g_ngx.create(ctx, NVSDK_NGX_Feature_SuperSampling, p, &g_up.feature);
+    NVSDK_NGX_Result r = GuardedCreate(ctx, p, &g_up.feature);
+    LogFault("NVSDK_NGX_D3D11_CreateFeature");
     if (NVSDK_NGX_FAILED(r) || !g_up.feature) {
         LOGW("upscaler: create feature %ux%u -> %ux%u failed (0x%08x)", rw, rh, ow, oh, (unsigned)r);
         g_up.feature = nullptr;
@@ -876,7 +902,8 @@ static bool Evaluate(ID3D11DeviceContext* ctx, resource color, uint32_t w, uint3
     ep->Set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, h);
     ep->Set(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, 1.0f);
     ep->Set(NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1.0f);
-    NVSDK_NGX_Result r = g_ngx.evaluate(ctx, g_up.feature, ep, nullptr);
+    NVSDK_NGX_Result r = GuardedEvaluate(ctx, g_up.feature, ep);
+    LogFault("NVSDK_NGX_D3D11_EvaluateFeature");
     if (NVSDK_NGX_FAILED(r)) {
         if (g_up.failures++ < 5)
             LOGW("upscaler: evaluate failed (0x%08x)", (unsigned)r);
@@ -1329,6 +1356,10 @@ static void OnPresent(command_queue*, swapchain* sc, const rect*, const rect*, u
 
 static void OnDestroyDevice(device* dev)
 {
+    // OptiScaler and drivers create short-lived helper devices. When one of those goes away nothing of ours may be
+    // released: shutting NGX down with the wrong device can crash inside NVIDIA's driver.
+    if (g_up.owner != nullptr && g_up.owner != dev)
+        return;
     ShutdownLatency(dev);
     ReleaseOwnState();
     ShutdownUpscaler(dev);
@@ -1436,6 +1467,12 @@ static void WriteUpscalerChoiceToOptiScaler()
 {
     if (g_upscalerChoice >= 0)
         WritePrivateProfileStringA("Upscalers", "Dx11Upscaler", kUpscalers[g_upscalerChoice].value, OptiScalerIniPath().c_str());
+    // Unless DLSS is chosen OptiScaler has no use for NVIDIA's own NGX runtime, and starting that anyway is an
+    // extra step that only NVIDIA cards would go through.
+    char choice[32] = {};
+    GetPrivateProfileStringA("Upscalers", "Dx11Upscaler", "auto", choice, sizeof(choice), OptiScalerIniPath().c_str());
+    const bool mayUseDlss = _stricmp(choice, "dlss") == 0 || _stricmp(choice, "auto") == 0;
+    WritePrivateProfileStringA("DLSS", "Enabled", mayUseDlss ? "auto" : "false", OptiScalerIniPath().c_str());
 }
 
 // ---------------------------------------------------------------- settings overlay
