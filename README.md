@@ -50,7 +50,7 @@ ReShade 6.x add-on, events on the immediate context. Renderer details and offset
 
 ## Building
 
-Visual Studio 2022 Build Tools (x64), then `build.bat` → `bin\Styx2Upscaler.addon64`.
+Visual Studio 2022 or later with the C++ tools (x64), then `build.bat` → `bin\Styx2Upscaler.addon64`.
 
 Put the dependencies in `third_party\` (not part of this repository):
 
@@ -67,6 +67,23 @@ Next to `Styx2\Binaries\Win64\Styx2-Win64-Shipping.exe`: ReShade 6.x **with add-
 OptiScaler as **`nvngx.dll`** with `Dxgi=false` and `OverrideNvapiDll=false` in `OptiScaler.ini`, the FidelityFX /
 XeSS DLLs and `D3D12_Optiscaler\` from the OptiScaler release, `Styx2Upscaler.addon64` and
 `dist\Styx2Upscaler.ini`. Start the game twice (the first start writes the TAA setting to `Engine.ini`).
+
+## Steam launch options
+
+Library → right-click the game → Properties → General → Launch Options.
+
+| System | Launch options |
+|---|---|
+| Windows | none needed |
+| Linux (Proton) | `PROTON_FSR4_UPGRADE=1 WINEDLLOVERRIDES="dxgi,nvngx=n,b" %command%` |
+
+- `WINEDLLOVERRIDES` lets Proton load the mod's DLLs from the game folder.
+- `PROTON_FSR4_UPGRADE=1` is for FSR 4 on Radeon RX 9000 and needs a Proton build that supports it (proton-cachyos,
+  GE-Proton). Leave it out on other GPUs.
+- `PROTON_ENABLE_WAYLAND=1` in front is optional: a native Wayland window.
+
+Tested with proton-cachyos 11.0 on an RX 9070 XT. AMD Anti-Lag 2 is not available under Proton; the frame queue limit is
+used instead.
 
 ## License
 
