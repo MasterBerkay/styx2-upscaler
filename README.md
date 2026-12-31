@@ -14,7 +14,7 @@ the game's TAA is replaced by **FSR 4** (RX 9000), **FSR 3.1**, **XeSS** or **DL
 - Settings menu in the ReShade overlay (Dear ImGui); upscaler / preset choice applied on the next start
 - Turns on the engine's TAA (`r.DefaultFeature.AntiAliasing=2`) in the user `Engine.ini`
 
-Player downloads (bundled with ReShade and OptiScaler) are on Nexus Mods. Sister projects for *Styx: Master
+Player downloads (bundled with ReShade and OptiScaler) are on [Nexus Mods](https://www.nexusmods.com/styxshardsofdarkness/mods/31). Sister projects for *Styx: Master
 of Shadows*: [styx-upscaler](https://github.com/MasterBerkay/styx-upscaler) and
 [styx-engine-fix](https://github.com/MasterBerkay/styx-engine-fix).
 
